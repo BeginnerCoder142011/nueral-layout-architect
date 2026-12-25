@@ -1,0 +1,72 @@
+name: Build Geode Mod
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [win, android64]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Actual Geode Logo (256x256 RGBA PNG)
+        run: |
+          python3 - << 'EOF'
+          import zlib, struct, math
+
+          w, h = 256, 256
+          raw = bytearray()
+          for y in range(h):
+              raw.append(0)
+              for x in range(w):
+                  dx, dy = x - 128, y - 128
+                  rx, ry = abs(dx), abs(dy)
+                  in_box = max(rx, ry) < 118 and (rx < 96 or ry < 96 or math.hypot(rx - 96, ry - 96) < 22)
+                  if not in_box:
+                      raw.extend((0, 0, 0, 0))
+                      continue
+                  r = int(20 + (x / w) * 65)
+                  g = int(24 + (y / h) * 35)
+                  b = int(58 + ((w - x) / w) * 90)
+                  if max(rx, ry) > 108:
+                      r, g, b = 0, 235, 255
+                  elif 36 <= rx <= 44 and ry <= 44 or 36 <= ry <= 44 and rx <= 44:
+                      r, g, b = 255, 215, 0
+                  elif (-26 <= dx <= -10 or 10 <= dx <= 26) and -22 <= dy <= -6:
+                      r, g, b = 0, 255, 220
+                  elif -24 <= dx <= 24 and 10 <= dy <= 20:
+                      r, g, b = 0, 255, 220
+                  wave_y = int(196 + math.sin(x * 0.09) * 14)
+                  if abs(y - wave_y) <= 2 and 24 < x < 232:
+                      r, g, b = 255, 80, 190
+                  raw.extend((r, g, b, 255))
+
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+
+          ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+          with open("logo.png", "wb") as f:
+              f.write(png)
+          print("Generated 256x256 logo.png successfully.")
+          EOF
+
+      - name: Build Mod with Geode SDK
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          platform: ${{ matrix.platform }}
+
+      - name: Upload .geode Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeuralLayoutArchitect-${{ matrix.platform }}
+          path: build/*.geode

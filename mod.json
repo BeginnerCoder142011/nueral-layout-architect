@@ -1,0 +1,19 @@
+{
+	"geode": "5.0.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "custom.neural-layout-architect",
+	"name": "Neural Layout Architect",
+	"version": "v1.0.0",
+	"developer": "You",
+	"description": "Gameplay-analyzing, physics-verified level & deco generator for GD 2.2091 with 42 scrollable options.",
+	"logo": "logo.png",
+	"tags": ["editor", "utility", "enhancement"],
+	"dependencies": {
+		"geode.node-ids": ">=v1.20.0"
+	}
+}
