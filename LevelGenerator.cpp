@@ -109,14 +109,16 @@ void LevelGenerator::applySongSettings(LevelEditorLayer* editor, const Generator
     auto* settings = editor->m_levelSettings;
     if (cfg.useCustomSong && cfg.customSongID > 0) {
         settings->m_customSongID = cfg.customSongID;
-        if (editor->m_level) editor->m_level->m_songID = cfg.customSongID;
+      if (editor->m_level) {
+    if (cfg.customSongID > 0) {
+        editor->m_level->m_songID = cfg.customSongID;
     } else {
-        int safeSong = std::clamp(cfg.officialSongID, 0, 22);
-        settings->m_customSongID = 0;
-        settings->m_songID = safeSong;
-        if (editor->m_level) editor->m_level->m_songID = safeSong;
+        int safeSong = std::clamp(cfg.officialSongID, 0, 21);
+        editor->m_level->m_songID = 0;
+        editor->m_level->m_audioTrack = safeSong;
     }
-}
+} 
+
 
 int LevelGenerator::generateIntoEditor(EditorUI* editorUI, const GeneratorConfig& cfg) {
     if (!editorUI) return 0;
@@ -335,7 +337,7 @@ int LevelGenerator::generateIntoEditor(EditorUI* editorUI, const GeneratorConfig
 
     for (const auto& chunk : out.chunks) {
         if (!chunk.empty()) {
-            editor->createObjectsFromString(gd::string(chunk), false, false);
+        editor->createObjectsFromString(chunk, false, false);
         }
     }
 
