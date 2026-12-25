@@ -1,16 +1,70 @@
 #include "GeneratorPopup.hpp"
-#include "GameplayAnalyzer.hpp"
 #include <Geode/modify/EditorUI.hpp>
-#include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/PlayLayer.hpp>
 #include <algorithm>
-#include <cmath>
+#include <fmt/format.h>
 
 using namespace geode::prelude;
 
-GeneratorPopup* GeneratorPopup::create() {
+namespace {
+    const char* difficultyName(int d) {
+        switch (d) {
+            case 1: return "Auto";
+            case 2: return "Easy";
+            case 3: return "Normal";
+            case 4: return "Hard";
+            case 5: return "Harder";
+            case 6: return "Insane";
+            case 7: return "Easy Demon";
+            case 8: return "Med Demon";
+            case 9: return "Hard Demon";
+            case 10: return "Insane Demon";
+            case 11: return "Extreme Demon";
+            default: return "Hard";
+        }
+    }
+
+    const char* speedName(int s) {
+        switch (s) {
+            case 0: return "0.5x";
+            case 1: return "1x";
+            case 2: return "2x";
+            case 3: return "3x";
+            case 4: return "4x";
+            default: return "1x";
+        }
+    }
+
+    const char* gamemodeName(int g) {
+        switch (g) {
+            case 0: return "Mixed";
+            case 1: return "Cube";
+            case 2: return "Ship";
+            case 3: return "Ball";
+            case 4: return "UFO";
+            case 5: return "Wave";
+            case 6: return "Robot";
+            case 7: return "Spider";
+            case 8: return "Swing";
+            default: return "Mixed";
+        }
+    }
+
+    const char* themeName(int t) {
+        switch (t) {
+            case 0: return "Layout Only";
+            case 1: return "Neon Cyber";
+            case 2: return "Modern Clean";
+            case 3: return "Tech Factory";
+            case 4: return "Sunset Glow";
+            case 5: return "Core / Hell";
+            default: return "Neon Cyber";
+        }
+    }
+}
+
+GeneratorPopup* GeneratorPopup::create(EditorUI* editorUI) {
     auto ret = new GeneratorPopup();
-    if (ret && ret->init()) {
+    if (ret && ret->init(editorUI)) {
         ret->autorelease();
         return ret;
     }
@@ -18,484 +72,374 @@ GeneratorPopup* GeneratorPopup::create() {
     return nullptr;
 }
 
-bool GeneratorPopup::init() {
-    if (!Popup::init(440.0f, 285.0f)) return false;
+bool GeneratorPopup::init(EditorUI* editorUI) {
+    if (!this->initWithColor({0, 0, 0, 165})) return false;
+    m_editorUI = editorUI;
 
-    this->setTitle("Neural Layout Architect (42 Options)");
+    auto winSize = CCDirector::sharedDirector()->getWinSize();
 
-    const auto& prof = GameplayAnalyzer::get().getProfile();
-    m_profileLabel = CCLabelBMFont::create(
-        fmt::format("Your Profile: {:.1f} CPS | Sync {:.0f}% | Hold {:.0f}% | Inputs: {}",
-            prof.avgCPS, prof.beatSyncAccuracy * 100.0f, prof.holdRatio * 100.0f, prof.totalInputsRecorded).c_str(),
-        "goldFont.fnt"
-    );
-    m_profileLabel->setScale(0.36f);
-    m_profileLabel->setPosition({ m_size.width * 0.5f, m_size.height - 34.0f });
-    m_mainLayer->addChild(m_profileLabel);
+    m_mainLayer = CCLayer::create();
+    this->addChild(m_mainLayer);
 
-    CCSize scrollSize = { 406.0f, 186.0f };
-    m_scrollLayer = ScrollLayer::create(scrollSize);
-    m_scrollLayer->setPosition({ (m_size.width - scrollSize.width) * 0.5f, 52.0f });
-    m_scrollLayer->enableScrollWheel(true);
-
-    auto bg = CCScale9Sprite::create("square02b_001.png");
-    bg->setColor({ 0, 0, 0 });
-    bg->setOpacity(95);
-    bg->setContentSize(scrollSize);
-    bg->setPosition(m_scrollLayer->getPosition() + scrollSize * 0.5f);
+    auto bg = cocos2d::extension::CCScale9Sprite::create("GJ_square01.png");
+    bg->setContentSize({440.f, 290.f});
+    bg->setPosition(winSize / 2.f);
     m_mainLayer->addChild(bg);
-    m_mainLayer->addChild(m_scrollLayer);
 
-    rebuildScrollContent();
+    auto title = CCLabelBMFont::create("Neural Layout Architect (42 Options)", "goldFont.fnt");
+    title->setScale(0.62f);
+    title->setPosition({winSize.width / 2.f, winSize.height / 2.f + 126.f});
+    m_mainLayer->addChild(title);
 
-    m_estimateLabel = CCLabelBMFont::create("Est. Objects: 0", "chatFont.fnt");
-    m_estimateLabel->setScale(0.62f);
-    m_estimateLabel->setPosition({ m_size.width * 0.5f, 41.0f });
-    m_mainLayer->addChild(m_estimateLabel);
-    updateEstimateLabel();
+    m_statusLabel = CCLabelBMFont::create("Ready - Scroll to customize all 42 parameters", "chatFont.fnt");
+    m_statusLabel->setScale(0.68f);
+    m_statusLabel->setColor({150, 240, 255});
+    m_statusLabel->setPosition({winSize.width / 2.f, winSize.height / 2.f + 106.f});
+    m_mainLayer->addChild(m_statusLabel);
 
-    auto* btnMenu = CCMenu::create();
-    btnMenu->setPosition({ m_size.width * 0.5f, 20.0f });
-    m_mainLayer->addChild(btnMenu);
+    auto listBg = cocos2d::extension::CCScale9Sprite::create("square02b_001.png");
+    listBg->setColor({0, 0, 0});
+    listBg->setOpacity(95);
+    listBg->setContentSize({396.f, 182.f});
+    listBg->setPosition({winSize.width / 2.f, winSize.height / 2.f + 4.f});
+    m_mainLayer->addChild(listBg);
 
-    auto makeBtn = [](const char* text, const char* sprite, float scale) {
-        auto spr = ButtonSprite::create(text, "bigFont.fnt", sprite, scale);
-        spr->setScale(0.65f);
-        return spr;
-    };
+    m_scrollLayer = geode::ScrollLayer::create({0.f, 0.f, 390.f, 178.f});
+    m_scrollLayer->setPosition({winSize.width / 2.f - 195.f, winSize.height / 2.f - 85.f});
+    m_mainLayer->addChild(m_scrollLayer, 2);
 
-    auto* genBtn = CCMenuItemSpriteExtra::create(
-        makeBtn("GENERATE LEVEL", "GJ_button_01.png", 0.8f),
-        this, menu_selector(GeneratorPopup::onGenerate)
-    );
-    genBtn->setPosition({ -105.0f, 0.0f });
-    btnMenu->addChild(genBtn);
+    this->buildOptionsList();
 
-    auto* songBtn = CCMenuItemSpriteExtra::create(
-        makeBtn("SET SONG", "GJ_button_02.png", 0.8f),
-        this, menu_selector(GeneratorPopup::onApplySongOnly)
-    );
-    songBtn->setPosition({ 18.0f, 0.0f });
-    btnMenu->addChild(songBtn);
+    m_buttonMenu = CCMenu::create();
+    m_buttonMenu->setPosition({0.f, 0.f});
+    m_mainLayer->addChild(m_buttonMenu, 5);
 
-    auto* scanBtn = CCMenuItemSpriteExtra::create(
-        makeBtn("SCAN LVL", "GJ_button_05.png", 0.8f),
-        this, menu_selector(GeneratorPopup::onAnalyzeCurrentLevel)
-    );
-    scanBtn->setPosition({ 125.0f, 0.0f });
-    btnMenu->addChild(scanBtn);
+    auto closeSpr = CCSprite::createWithSpriteFrameName("GJ_closeBtn_001.png");
+    closeSpr->setScale(0.75f);
+    auto closeBtn = CCMenuItemSpriteExtra::create(closeSpr, this, menu_selector(GeneratorPopup::onClose));
+    closeBtn->setPosition({winSize.width / 2.f - 208.f, winSize.height / 2.f + 132.f});
+    m_buttonMenu->addChild(closeBtn);
 
+    auto analyzeSpr = ButtonSprite::create("Analyze Level", "goldFont.fnt", "GJ_button_04.png", 0.65f);
+    auto analyzeBtn = CCMenuItemSpriteExtra::create(analyzeSpr, this, menu_selector(GeneratorPopup::onAnalyzeClicked));
+    analyzeBtn->setPosition({winSize.width / 2.f - 95.f, winSize.height / 2.f - 114.f});
+    m_buttonMenu->addChild(analyzeBtn);
+
+    auto genSpr = ButtonSprite::create("Generate Layout", "goldFont.fnt", "GJ_button_01.png", 0.72f);
+    auto genBtn = CCMenuItemSpriteExtra::create(genSpr, this, menu_selector(GeneratorPopup::onGenerateClicked));
+    genBtn->setPosition({winSize.width / 2.f + 85.f, winSize.height / 2.f - 114.f});
+    m_buttonMenu->addChild(genBtn);
+
+    this->setKeypadEnabled(true);
+    this->setTouchEnabled(true);
     return true;
 }
 
-void GeneratorPopup::updateEstimateLabel() {
-    if (!m_estimateLabel) return;
-    int est = LevelGenerator::estimateObjectCount(m_cfg);
-    float units = LevelGenerator::computeTotalUnitsX(m_cfg);
-    int blocks = static_cast<int>(units / 30.0f);
-    m_estimateLabel->setString(
-        fmt::format("Est. Objects: {} (Cap: {}) | Length: {} blocks ({:.1f}s @ 1x)",
-            est, m_cfg.maxObjectCount, blocks, units / 311.58f).c_str()
-    );
+void GeneratorPopup::addSectionHeader(CCNode* parent, float& y, const char* title) {
+    y -= 22.f;
+    auto lbl = CCLabelBMFont::create(title, "goldFont.fnt");
+    lbl->setScale(0.52f);
+    lbl->setAnchorPoint({0.f, 0.5f});
+    lbl->setPosition({10.f, y});
+    parent->addChild(lbl);
+    y -= 6.f;
 }
 
-void GeneratorPopup::rebuildScrollContent() {
-    auto* content = m_scrollLayer->m_contentLayer;
+void GeneratorPopup::addToggleRow(CCNode* parent, float& y, int optionId, const char* label, bool initialValue) {
+    y -= 24.f;
+    auto lbl = CCLabelBMFont::create(label, "bigFont.fnt");
+    lbl->setScale(0.36f);
+    lbl->setAnchorPoint({0.f, 0.5f});
+    lbl->setPosition({14.f, y});
+    parent->addChild(lbl);
+
+    auto menu = CCMenu::create();
+    menu->setPosition({0.f, 0.f});
+    parent->addChild(menu);
+
+    auto toggler = CCMenuItemToggler::createWithStandardSprites(
+        this, menu_selector(GeneratorPopup::onToggleOption), 0.62f
+    );
+    toggler->setTag(optionId);
+    toggler->toggle(initialValue);
+    toggler->setPosition({355.f, y});
+    menu->addChild(toggler);
+}
+
+void GeneratorPopup::addStepperRow(CCNode* parent, float& y, int optionId, const char* label, const std::string& valueText) {
+    y -= 24.f;
+    auto lbl = CCLabelBMFont::create(label, "bigFont.fnt");
+    lbl->setScale(0.36f);
+    lbl->setAnchorPoint({0.f, 0.5f});
+    lbl->setPosition({14.f, y});
+    parent->addChild(lbl);
+
+    auto menu = CCMenu::create();
+    menu->setPosition({0.f, 0.f});
+    parent->addChild(menu);
+
+    auto leftSpr = CCSprite::createWithSpriteFrameName("edit_leftBtn_001.png");
+    leftSpr->setScale(0.65f);
+    auto leftBtn = CCMenuItemSpriteExtra::create(leftSpr, this, menu_selector(GeneratorPopup::onStepDown));
+    leftBtn->setTag(optionId);
+    leftBtn->setPosition({260.f, y});
+    menu->addChild(leftBtn);
+
+    auto valLbl = CCLabelBMFont::create(valueText.c_str(), "bigFont.fnt");
+    valLbl->setScale(0.35f);
+    valLbl->setPosition({315.f, y});
+    parent->addChild(valLbl);
+
+    auto rightSpr = CCSprite::createWithSpriteFrameName("edit_rightBtn_001.png");
+    rightSpr->setScale(0.65f);
+    auto rightBtn = CCMenuItemSpriteExtra::create(rightSpr, this, menu_selector(GeneratorPopup::onStepUp));
+    rightBtn->setTag(optionId);
+    rightBtn->setPosition({370.f, y});
+    menu->addChild(rightBtn);
+}
+
+void GeneratorPopup::buildOptionsList() {
+    auto content = m_scrollLayer->m_contentLayer;
     content->removeAllChildrenWithCleanup(true);
 
-    float totalHeight = 1310.0f;
-    content->setContentSize({ m_scrollLayer->getContentWidth(), totalHeight });
-    float y = totalHeight - 16.0f;
+    float totalHeight = 1220.f;
+    content->setContentSize({390.f, totalHeight});
+    float y = totalHeight - 4.f;
 
-    // --- SECTION 1: LENGTH (Options 1-5) ---
-    addSectionHeader(content, y, "1. ULTRA-SPECIFIC LENGTH CONTROLS");
-    addCycleRow(content, y, 1, "Length Measurement Mode", &m_cfg.lengthMode, { "Seconds", "Blocks", "Beats", "GD Tier" });
-    addNumberInputRow(content, y, 2, "Exact Seconds (3.0 - 600.0s)", true, nullptr, &m_cfg.targetSeconds);
-    addNumberInputRow(content, y, 3, "Exact Blocks (30 - 30000)", false, &m_cfg.targetBlocks, nullptr);
-    addIntStepperRow(content, y, 4, "Exact Beat Count", &m_cfg.targetBeats, 8, 1024, 8);
-    addCycleRow(content, y, 5, "GD Length Tier Preset", &m_cfg.gdLengthTier, { "Tiny", "Short", "Medium", "Long", "XL", "Marathon" });
+    // Section 1: Core & Pacing (1-4)
+    addSectionHeader(content, y, "--- 1. Core & Pacing ---");
+    addStepperRow(content, y, 1, "1. Length (Seconds)", fmt::format("{}s", m_config.lengthSeconds));
+    addStepperRow(content, y, 2, "2. Difficulty Tier", difficultyName(m_config.difficulty));
+    addStepperRow(content, y, 3, "3. Starting Speed", speedName(m_config.startSpeed));
+    addStepperRow(content, y, 4, "4. Speed Change Rate", fmt::format("{}%", m_config.speedChangeFreq));
 
-    // --- SECTION 2: DIFFICULTY & AI ANALYSIS (Options 6-10) ---
-    addSectionHeader(content, y, "2. DIFFICULTY & GAMEPLAY ANALYSIS");
-    addCycleRow(content, y, 6, "Difficulty Tier", &m_cfg.difficultyTier, {
-        "Auto", "Easy", "Normal", "Hard", "Harder", "Insane",
-        "Easy Demon", "Med Demon", "Hard Demon", "Insane Demon", "Extreme Demon"
-    });
-    addFloatStepperRow(content, y, 7, "Fine Decimal Difficulty (0-10)", &m_cfg.exactDifficulty, 0.5f, 10.0f, 0.25f, "/10");
-    addToggleRow(content, y, 8, "Adapt To Your Gameplay Profile", &m_cfg.useGameplayAnalysis);
-    addIntStepperRow(content, y, 9, "Max Consecutive Spikes", &m_cfg.maxConsecutiveSpikes, 1, 4, 1);
-    addFloatStepperRow(content, y, 10, "Hitbox Tightness Factor", &m_cfg.hitboxForgiveness, 0.50f, 1.00f, 0.05f, "x");
+    // Section 2: Gamemodes & Portals (5-18)
+    addSectionHeader(content, y, "--- 2. Gamemodes & Portals ---");
+    addStepperRow(content, y, 5, "5. Primary Gamemode", gamemodeName(m_config.primaryGamemode));
+    addToggleRow(content, y, 6, "6. Allow Cube Sections", m_config.allowCube);
+    addToggleRow(content, y, 7, "7. Allow Ship Sections", m_config.allowShip);
+    addToggleRow(content, y, 8, "8. Allow Ball Sections", m_config.allowBall);
+    addToggleRow(content, y, 9, "9. Allow UFO Sections", m_config.allowUFO);
+    addToggleRow(content, y, 10, "10. Allow Wave Sections", m_config.allowWave);
+    addToggleRow(content, y, 11, "11. Allow Robot Sections", m_config.allowRobot);
+    addToggleRow(content, y, 12, "12. Allow Spider Sections", m_config.allowSpider);
+    addToggleRow(content, y, 13, "13. Allow Swing Sections", m_config.allowSwing);
+    addStepperRow(content, y, 14, "14. Gamemode Switch Rate", fmt::format("{}%", m_config.gamemodeSwitchRate));
+    addStepperRow(content, y, 15, "15. Dual Mode Frequency", fmt::format("{}%", m_config.dualFreq));
+    addStepperRow(content, y, 16, "16. Mini Size Frequency", fmt::format("{}%", m_config.miniFreq));
+    addStepperRow(content, y, 17, "17. Mirror Portal Freq", fmt::format("{}%", m_config.mirrorFreq));
+    addStepperRow(content, y, 18, "18. Gravity Flip Freq", fmt::format("{}%", m_config.gravityFlipFreq));
 
-    // --- SECTION 3: OBJECT COUNTS (Options 11-13) ---
-    addSectionHeader(content, y, "3. OBJECT COUNTS & DENSITY");
-    addNumberInputRow(content, y, 11, "Hard Object Count Cap", false, &m_cfg.maxObjectCount, nullptr);
-    addFloatStepperRow(content, y, 12, "Object Density Multiplier", &m_cfg.objectDensity, 0.25f, 2.50f, 0.25f, "x");
-    addToggleRow(content, y, 13, "Enforce Strict Object Cap", &m_cfg.enforceStrictObjCap);
+    // Section 3: Orbs & Pads (19-23)
+    addSectionHeader(content, y, "--- 3. Orbs & Pads ---");
+    addStepperRow(content, y, 19, "19. Orb Density", fmt::format("{}%", m_config.orbDensity));
+    addToggleRow(content, y, 20, "20. Yellow & Pink Orbs", m_config.useBasicOrbs);
+    addToggleRow(content, y, 21, "21. Blue & Green Orbs", m_config.useGravityOrbs);
+    addToggleRow(content, y, 22, "22. Red, Black & Dash Orbs", m_config.useSpecialOrbs);
+    addStepperRow(content, y, 23, "23. Jump Pad Density", fmt::format("{}%", m_config.padDensity));
 
-    // --- SECTION 4: SONG CHANGER & SYNC (Options 14-20) ---
-    addSectionHeader(content, y, "4. SONG CHANGER & BEAT SYNC");
-    addToggleRow(content, y, 14, "Use Custom Newgrounds Song ID", &m_cfg.useCustomSong);
-    addIntStepperRow(content, y, 15, "Official Song ID (0-22)", &m_cfg.officialSongID, 0, 22, 1);
-    addNumberInputRow(content, y, 16, "Custom Song ID (Newgrounds)", false, &m_cfg.customSongID, nullptr);
-    addFloatStepperRow(content, y, 17, "Song Start Offset (sec)", &m_cfg.songStartOffset, 0.0f, 180.0f, 5.0f, "s");
-    addNumberInputRow(content, y, 18, "Song Tempo (BPM)", true, nullptr, &m_cfg.songBPM);
-    addIntStepperRow(content, y, 19, "Beat Snap Subdivision (1/N)", &m_cfg.beatSubdivision, 1, 4, 1);
-    addToggleRow(content, y, 20, "Sync Portals To Song Beats", &m_cfg.syncPortalsToBeats);
+    // Section 4: Hazards, Physics & Coins (24-32)
+    addSectionHeader(content, y, "--- 4. Hazards, Physics & Coins ---");
+    addStepperRow(content, y, 24, "24. Spike Hazard Density", fmt::format("{}%", m_config.spikeDensity));
+    addStepperRow(content, y, 25, "25. Sawblade Density", fmt::format("{}%", m_config.sawDensity));
+    addStepperRow(content, y, 26, "26. Slope / Ramp Usage", fmt::format("{}%", m_config.slopeFreq));
+    addStepperRow(content, y, 27, "27. Moving Platforms", fmt::format("{}%", m_config.movingPlatFreq));
+    addStepperRow(content, y, 28, "28. Height Verticality", fmt::format("{}%", m_config.verticality));
+    addToggleRow(content, y, 29, "29. Sightreadable Lead-In", m_config.fairLeadIn);
+    addToggleRow(content, y, 30, "30. Verify Jump Physics", m_config.verifyPhysics);
+    addToggleRow(content, y, 31, "31. Append After Level End", m_config.continueFromEnd);
+    addStepperRow(content, y, 32, "32. Auto-Place Coins", fmt::format("{}", m_config.coinCount));
 
-    // --- SECTION 5: GAMEMODE WEIGHTS (Options 21-28) ---
-    addSectionHeader(content, y, "5. GAMEMODE WEIGHTS (0 - 100%)");
-    addIntStepperRow(content, y, 21, "Cube Portal Weight", &m_cfg.weightCube, 0, 100, 10);
-    addIntStepperRow(content, y, 22, "Ship Portal Weight", &m_cfg.weightShip, 0, 100, 10);
-    addIntStepperRow(content, y, 23, "Ball Portal Weight", &m_cfg.weightBall, 0, 100, 10);
-    addIntStepperRow(content, y, 24, "UFO Portal Weight", &m_cfg.weightUFO, 0, 100, 10);
-    addIntStepperRow(content, y, 25, "Wave Portal Weight", &m_cfg.weightWave, 0, 100, 10);
-    addIntStepperRow(content, y, 26, "Robot Portal Weight", &m_cfg.weightRobot, 0, 100, 10);
-    addIntStepperRow(content, y, 27, "Spider Portal Weight", &m_cfg.weightSpider, 0, 100, 10);
-    addIntStepperRow(content, y, 28, "Swing (2.2) Portal Weight", &m_cfg.weightSwing, 0, 100, 10);
+    // Section 5: Decoration & Triggers (33-38)
+    addSectionHeader(content, y, "--- 5. Decoration & Triggers ---");
+    addStepperRow(content, y, 33, "33. Decoration Theme", themeName(m_config.decoTheme));
+    addStepperRow(content, y, 34, "34. Block Detail Density", fmt::format("{}%", m_config.blockDecoDensity));
+    addStepperRow(content, y, 35, "35. Air / BG Deco Density", fmt::format("{}%", m_config.airDecoDensity));
+    addToggleRow(content, y, 36, "36. Ground & Ceiling Trim", m_config.bordersEnabled);
+    addToggleRow(content, y, 37, "37. Color Pulse Triggers", m_config.pulseTriggers);
+    addToggleRow(content, y, 38, "38. Camera Zoom Triggers", m_config.cameraTriggers);
 
-    // --- SECTION 6: MECHANICS & SPEED (Options 29-34) ---
-    addSectionHeader(content, y, "6. MECHANICS, SPEED & SIGHTREADABILITY");
-    addToggleRow(content, y, 29, "Allow Dual Mode Sections", &m_cfg.allowDualMode);
-    addIntStepperRow(content, y, 30, "Dual Section Frequency", &m_cfg.dualFrequency, 0, 100, 10);
-    addIntStepperRow(content, y, 31, "Mini Size Portal Frequency", &m_cfg.miniPortalFreq, 0, 100, 10);
-    addToggleRow(content, y, 32, "Allow Mirror Portals", &m_cfg.allowMirrorPortals);
-    addCycleRow(content, y, 33, "Speed Progression Curve", &m_cfg.speedCurve, { "Constant", "Escalating", "Drop-Synced", "Dynamic" });
-    addCycleRow(content, y, 34, "Starting Speed Portal", &m_cfg.baseSpeed, { "0.5x Slow", "1x Normal", "2x Fast", "3x Very Fast", "4x Max" });
+    // Section 6: Audio & Beat Sync (39-42)
+    addSectionHeader(content, y, "--- 6. Audio & Beat Sync ---");
+    addStepperRow(content, y, 39, "39. Song BPM", fmt::format("{} BPM", m_config.bpm));
+    addToggleRow(content, y, 40, "40. Snap to Musical Beats", m_config.beatSync);
+    addToggleRow(content, y, 41, "41. Use Custom Song ID", m_config.useCustomSong);
 
-    // --- SECTION 7: ORBS, DECO, COINS & SEED (Options 35-42) ---
-    addSectionHeader(content, y, "7. ORBS, DECORATION, TRIGGERS & COINS");
-    addToggleRow(content, y, 35, "Allow Green/Black/Dash Orbs", &m_cfg.allowAllOrbs);
-    addIntStepperRow(content, y, 36, "Jump Orb Frequency", &m_cfg.orbFrequency, 0, 100, 10);
-    addIntStepperRow(content, y, 37, "Jump Pad Frequency", &m_cfg.padFrequency, 0, 100, 10);
-    addFloatStepperRow(content, y, 38, "Sightread Safe Buffer (Beats)", &m_cfg.sightreadBeats, 0.5f, 4.0f, 0.5f, "b");
-    addCycleRow(content, y, 39, "Decoration Style", &m_cfg.decoStyle, {
-        "Layout Only", "Modern Clean", "Neon Cyber", "Tech Core", "Minimalist"
-    });
-    addCycleRow(content, y, 40, "Color Palette Theme", &m_cfg.colorTheme, {
-        "Auto Song Mood", "Synthwave", "Monochrome", "Solar", "Abyssal", "Pastel"
-    });
-    addToggleRow(content, y, 41, "Auto-Place Color Triggers", &m_cfg.autoColorTriggers);
-    addIntStepperRow(content, y, 42, "Verified User Coins (0-3)", &m_cfg.userCoinCount, 0, 3, 1);
+    y -= 26.f;
+    auto songLbl = CCLabelBMFont::create(
+        m_config.useCustomSong ? "42. Custom Newgrounds ID:" : "42. Official Track (0-21):",
+        "bigFont.fnt"
+    );
+    songLbl->setScale(0.36f);
+    songLbl->setAnchorPoint({0.f, 0.5f});
+    songLbl->setPosition({14.f, y});
+    content->addChild(songLbl);
+
+    m_songInput = geode::TextInput::create(95.f, "0");
+    m_songInput->setCommonFilter(geode::CommonFilter::Int);
+    m_songInput->setString(std::to_string(
+        m_config.useCustomSong ? m_config.customSongID : m_config.officialSongID
+    ));
+    m_songInput->setPosition({325.f, y});
+    content->addChild(m_songInput);
 
     m_scrollLayer->moveToTop();
 }
 
-void GeneratorPopup::addSectionHeader(CCNode* container, float& y, const char* title) {
-    auto* lbl = CCLabelBMFont::create(title, "goldFont.fnt");
-    lbl->setScale(0.42f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 10.0f, y });
-    container->addChild(lbl);
-    y -= 24.0f;
+void GeneratorPopup::refreshUI() {
+    float prevY = m_scrollLayer->m_contentLayer->getPositionY();
+    this->buildOptionsList();
+    m_scrollLayer->m_contentLayer->setPositionY(prevY);
 }
 
-void GeneratorPopup::addToggleRow(CCNode* container, float& y, int num, const char* label, bool* target) {
-    auto* lbl = CCLabelBMFont::create(fmt::format("{}. {}", num, label).c_str(), "chatFont.fnt");
-    lbl->setScale(0.65f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 14.0f, y });
-    container->addChild(lbl);
-
-    auto* menu = CCMenu::create();
-    menu->setPosition({ 360.0f, y });
-    container->addChild(menu);
-
-    auto* toggler = CCMenuItemExt::createTogglerWithStandardSprites(
-        0.55f,
-        [this, target](CCMenuItemToggler* sender) {
-            *target = !sender->isToggled();
-            this->updateEstimateLabel();
-        }
-    );
-    toggler->toggle(*target);
-    menu->addChild(toggler);
-    y -= 25.0f;
+void GeneratorPopup::onToggleOption(CCObject* sender) {
+    auto* toggler = static_cast<CCMenuItemToggler*>(sender);
+    bool newState = !toggler->isToggled();
+    switch (toggler->getTag()) {
+        case 6: m_config.allowCube = newState; break;
+        case 7: m_config.allowShip = newState; break;
+        case 8: m_config.allowBall = newState; break;
+        case 9: m_config.allowUFO = newState; break;
+        case 10: m_config.allowWave = newState; break;
+        case 11: m_config.allowRobot = newState; break;
+        case 12: m_config.allowSpider = newState; break;
+        case 13: m_config.allowSwing = newState; break;
+        case 20: m_config.useBasicOrbs = newState; break;
+        case 21: m_config.useGravityOrbs = newState; break;
+        case 22: m_config.useSpecialOrbs = newState; break;
+        case 29: m_config.fairLeadIn = newState; break;
+        case 30: m_config.verifyPhysics = newState; break;
+        case 31: m_config.continueFromEnd = newState; break;
+        case 36: m_config.bordersEnabled = newState; break;
+        case 37: m_config.pulseTriggers = newState; break;
+        case 38: m_config.cameraTriggers = newState; break;
+        case 40: m_config.beatSync = newState; break;
+        case 41:
+            m_config.useCustomSong = newState;
+            this->refreshUI();
+            break;
+        default: break;
+    }
 }
 
-void GeneratorPopup::addCycleRow(CCNode* container, float& y, int num, const char* label, int* target, const std::vector<std::string>& names) {
-    auto* lbl = CCLabelBMFont::create(fmt::format("{}. {}", num, label).c_str(), "chatFont.fnt");
-    lbl->setScale(0.65f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 14.0f, y });
-    container->addChild(lbl);
-
-    int idx = std::clamp(*target, 0, static_cast<int>(names.size()) - 1);
-    auto* valLbl = CCLabelBMFont::create(names[idx].c_str(), "bigFont.fnt");
-    valLbl->setScale(0.32f);
-    valLbl->setColor({ 120, 240, 255 });
-    valLbl->setPosition({ 335.0f, y });
-    container->addChild(valLbl);
-
-    auto* menu = CCMenu::create();
-    menu->setPosition({ 385.0f, y });
-    container->addChild(menu);
-
-    auto* nextSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-    nextSpr->setFlipX(true);
-    nextSpr->setScale(0.42f);
-    auto* nextBtn = CCMenuItemExt::createSpriteExtra(
-        nextSpr,
-        [this, target, names, valLbl](CCObject*) {
-            *target = (*target + 1) % static_cast<int>(names.size());
-            valLbl->setString(names[*target].c_str());
-            this->updateEstimateLabel();
-        }
-    );
-    menu->addChild(nextBtn);
-    y -= 25.0f;
+void GeneratorPopup::onStepDown(CCObject* sender) {
+    switch (sender->getTag()) {
+        case 1: m_config.lengthSeconds = std::max(15, m_config.lengthSeconds - 15); break;
+        case 2: m_config.difficulty = std::max(1, m_config.difficulty - 1); break;
+        case 3: m_config.startSpeed = std::max(0, m_config.startSpeed - 1); break;
+        case 4: m_config.speedChangeFreq = std::max(0, m_config.speedChangeFreq - 10); break;
+        case 5: m_config.primaryGamemode = std::max(0, m_config.primaryGamemode - 1); break;
+        case 14: m_config.gamemodeSwitchRate = std::max(0, m_config.gamemodeSwitchRate - 10); break;
+        case 15: m_config.dualFreq = std::max(0, m_config.dualFreq - 10); break;
+        case 16: m_config.miniFreq = std::max(0, m_config.miniFreq - 10); break;
+        case 17: m_config.mirrorFreq = std::max(0, m_config.mirrorFreq - 10); break;
+        case 18: m_config.gravityFlipFreq = std::max(0, m_config.gravityFlipFreq - 10); break;
+        case 19: m_config.orbDensity = std::max(0, m_config.orbDensity - 10); break;
+        case 23: m_config.padDensity = std::max(0, m_config.padDensity - 10); break;
+        case 24: m_config.spikeDensity = std::max(0, m_config.spikeDensity - 10); break;
+        case 25: m_config.sawDensity = std::max(0, m_config.sawDensity - 10); break;
+        case 26: m_config.slopeFreq = std::max(0, m_config.slopeFreq - 10); break;
+        case 27: m_config.movingPlatFreq = std::max(0, m_config.movingPlatFreq - 10); break;
+        case 28: m_config.verticality = std::max(0, m_config.verticality - 10); break;
+        case 32: m_config.coinCount = std::max(0, m_config.coinCount - 1); break;
+        case 33: m_config.decoTheme = std::max(0, m_config.decoTheme - 1); break;
+        case 34: m_config.blockDecoDensity = std::max(0, m_config.blockDecoDensity - 10); break;
+        case 35: m_config.airDecoDensity = std::max(0, m_config.airDecoDensity - 10); break;
+        case 39: m_config.bpm = std::max(60, m_config.bpm - 4); break;
+        default: break;
+    }
+    this->refreshUI();
 }
 
-void GeneratorPopup::addIntStepperRow(CCNode* container, float& y, int num, const char* label, int* target, int minV, int maxV, int step) {
-    auto* lbl = CCLabelBMFont::create(fmt::format("{}. {}", num, label).c_str(), "chatFont.fnt");
-    lbl->setScale(0.65f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 14.0f, y });
-    container->addChild(lbl);
-
-    auto* valLbl = CCLabelBMFont::create(fmt::format("{}", *target).c_str(), "bigFont.fnt");
-    valLbl->setScale(0.34f);
-    valLbl->setPosition({ 342.0f, y });
-    container->addChild(valLbl);
-
-    auto* menu = CCMenu::create();
-    menu->setPosition({ 0.0f, y });
-    container->addChild(menu);
-
-    auto* minusSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-    minusSpr->setScale(0.40f);
-    auto* minusBtn = CCMenuItemExt::createSpriteExtra(
-        minusSpr,
-        [this, target, minV, maxV, step, valLbl](CCObject*) {
-            *target = std::clamp(*target - step, minV, maxV);
-            valLbl->setString(fmt::format("{}", *target).c_str());
-            this->updateEstimateLabel();
-        }
-    );
-    minusBtn->setPosition({ 305.0f, 0.0f });
-    menu->addChild(minusBtn);
-
-    auto* plusSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-    plusSpr->setFlipX(true);
-    plusSpr->setScale(0.40f);
-    auto* plusBtn = CCMenuItemExt::createSpriteExtra(
-        plusSpr,
-        [this, target, minV, maxV, step, valLbl](CCObject*) {
-            *target = std::clamp(*target + step, minV, maxV);
-            valLbl->setString(fmt::format("{}", *target).c_str());
-            this->updateEstimateLabel();
-        }
-    );
-    plusBtn->setPosition({ 380.0f, 0.0f });
-    menu->addChild(plusBtn);
-
-    y -= 25.0f;
+void GeneratorPopup::onStepUp(CCObject* sender) {
+    switch (sender->getTag()) {
+        case 1: m_config.lengthSeconds = std::min(180, m_config.lengthSeconds + 15); break;
+        case 2: m_config.difficulty = std::min(11, m_config.difficulty + 1); break;
+        case 3: m_config.startSpeed = std::min(4, m_config.startSpeed + 1); break;
+        case 4: m_config.speedChangeFreq = std::min(100, m_config.speedChangeFreq + 10); break;
+        case 5: m_config.primaryGamemode = std::min(8, m_config.primaryGamemode + 1); break;
+        case 14: m_config.gamemodeSwitchRate = std::min(100, m_config.gamemodeSwitchRate + 10); break;
+        case 15: m_config.dualFreq = std::min(100, m_config.dualFreq + 10); break;
+        case 16: m_config.miniFreq = std::min(100, m_config.miniFreq + 10); break;
+        case 17: m_config.mirrorFreq = std::min(100, m_config.mirrorFreq + 10); break;
+        case 18: m_config.gravityFlipFreq = std::min(100, m_config.gravityFlipFreq + 10); break;
+        case 19: m_config.orbDensity = std::min(100, m_config.orbDensity + 10); break;
+        case 23: m_config.padDensity = std::min(100, m_config.padDensity + 10); break;
+        case 24: m_config.spikeDensity = std::min(100, m_config.spikeDensity + 10); break;
+        case 25: m_config.sawDensity = std::min(100, m_config.sawDensity + 10); break;
+        case 26: m_config.slopeFreq = std::min(100, m_config.slopeFreq + 10); break;
+        case 27: m_config.movingPlatFreq = std::min(100, m_config.movingPlatFreq + 10); break;
+        case 28: m_config.verticality = std::min(100, m_config.verticality + 10); break;
+        case 32: m_config.coinCount = std::min(3, m_config.coinCount + 1); break;
+        case 33: m_config.decoTheme = std::min(5, m_config.decoTheme + 1); break;
+        case 34: m_config.blockDecoDensity = std::min(100, m_config.blockDecoDensity + 10); break;
+        case 35: m_config.airDecoDensity = std::min(100, m_config.airDecoDensity + 10); break;
+        case 39: m_config.bpm = std::min(240, m_config.bpm + 4); break;
+        default: break;
+    }
+    this->refreshUI();
 }
 
-void GeneratorPopup::addFloatStepperRow(CCNode* container, float& y, int num, const char* label, float* target, float minV, float maxV, float step, const char* suffix) {
-    auto* lbl = CCLabelBMFont::create(fmt::format("{}. {}", num, label).c_str(), "chatFont.fnt");
-    lbl->setScale(0.65f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 14.0f, y });
-    container->addChild(lbl);
-
-    std::string suf = suffix;
-    auto* valLbl = CCLabelBMFont::create(fmt::format("{:.2f}{}", *target, suf).c_str(), "bigFont.fnt");
-    valLbl->setScale(0.32f);
-    valLbl->setPosition({ 342.0f, y });
-    container->addChild(valLbl);
-
-    auto* menu = CCMenu::create();
-    menu->setPosition({ 0.0f, y });
-    container->addChild(menu);
-
-    auto* minusSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-    minusSpr->setScale(0.40f);
-    auto* minusBtn = CCMenuItemExt::createSpriteExtra(
-        minusSpr,
-        [this, target, minV, maxV, step, suf, valLbl](CCObject*) {
-            *target = std::clamp(*target - step, minV, maxV);
-            valLbl->setString(fmt::format("{:.2f}{}", *target, suf).c_str());
-            this->updateEstimateLabel();
-        }
-    );
-    minusBtn->setPosition({ 302.0f, 0.0f });
-    menu->addChild(minusBtn);
-
-    auto* plusSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-    plusSpr->setFlipX(true);
-    plusSpr->setScale(0.40f);
-    auto* plusBtn = CCMenuItemExt::createSpriteExtra(
-        plusSpr,
-        [this, target, minV, maxV, step, suf, valLbl](CCObject*) {
-            *target = std::clamp(*target + step, minV, maxV);
-            valLbl->setString(fmt::format("{:.2f}{}", *target, suf).c_str());
-            this->updateEstimateLabel();
-        }
-    );
-    plusBtn->setPosition({ 382.0f, 0.0f });
-    menu->addChild(plusBtn);
-
-    y -= 25.0f;
+void GeneratorPopup::onAnalyzeClicked(CCObject*) {
+    if (!m_editorUI || !m_editorUI->m_editorLayer) return;
+    auto res = GameplayAnalyzer::analyzeEditor(m_editorUI->m_editorLayer);
+    m_statusLabel->setString(res.summaryText.c_str());
 }
 
-void GeneratorPopup::addNumberInputRow(CCNode* container, float& y, int num, const char* label, bool isFloat, int* intTarget, float* floatTarget) {
-    auto* lbl = CCLabelBMFont::create(fmt::format("{}. {}", num, label).c_str(), "chatFont.fnt");
-    lbl->setScale(0.65f);
-    lbl->setAnchorPoint({ 0.0f, 0.5f });
-    lbl->setPosition({ 14.0f, y });
-    container->addChild(lbl);
-
-    auto* input = TextInput::create(95.0f, isFloat ? "0.0" : "0");
-    input->setScale(0.65f);
-    input->setPosition({ 350.0f, y });
-    input->setCommonFilter(isFloat ? CommonFilter::Float : CommonFilter::Uint);
-    input->setString(isFloat ? fmt::format("{:.1f}", *floatTarget) : fmt::format("{}", *intTarget));
-    input->setCallback([this, isFloat, intTarget, floatTarget](const std::string& str) {
-        if (str.empty()) return;
-        if (isFloat && floatTarget) {
-            if (auto res = numFromString<float>(str)) {
-                *floatTarget = std::clamp(res.unwrap(), 1.0f, 600.0f);
-            }
-        } else if (!isFloat && intTarget) {
-            if (auto res = numFromString<int>(str)) {
-                *intTarget = std::max(1, res.unwrap());
-            }
+void GeneratorPopup::onGenerateClicked(CCObject*) {
+    if (m_songInput) {
+        int val = geode::utils::numFromString<int>(m_songInput->getString()).unwrapOr(0);
+        if (m_config.useCustomSong) {
+            m_config.customSongID = std::max(0, val);
+        } else {
+            m_config.officialSongID = std::clamp(val, 0, 21);
         }
-        updateEstimateLabel();
-    });
-    container->addChild(input);
-
-    y -= 25.0f;
-}
-
-void GeneratorPopup::onGenerate(CCObject*) {
-    auto* editorUI = EditorUI::get();
-    if (!editorUI) {
-        Notification::create("Open the Level Editor first!", NotificationIcon::Error)->show();
-        return;
     }
 
-    int placed = LevelGenerator::generateIntoEditor(editorUI, m_cfg);
-    Notification::create(
-        fmt::format("Generated {} objects cleanly!", placed),
-        NotificationIcon::Success
-    )->show();
+    int spawned = LevelGenerator::generateIntoEditor(m_editorUI, m_config);
+    m_statusLabel->setString(fmt::format("Generated {} verified objects!", spawned).c_str());
+}
+
+void GeneratorPopup::onClose(CCObject*) {
+    this->removeFromParentAndCleanup(true);
+}
+
+void GeneratorPopup::keyBackClicked() {
     this->onClose(nullptr);
-}
-
-void GeneratorPopup::onApplySongOnly(CCObject*) {
-    auto* editor = LevelEditorLayer::get();
-    if (!editor) return;
-    LevelGenerator::applySongSettings(editor, m_cfg);
-    Notification::create("Song settings applied safely!", NotificationIcon::Success)->show();
-}
-
-void GeneratorPopup::onAnalyzeCurrentLevel(CCObject*) {
-    auto* editor = LevelEditorLayer::get();
-    if (!editor || !editor->m_objects) return;
-    GameplayAnalyzer::get().analyzeEditorObjects(editor->m_objects);
-    const auto& prof = GameplayAnalyzer::get().getProfile();
-    m_profileLabel->setString(
-        fmt::format("Your Profile: {:.1f} CPS | Sync {:.0f}% | Hold {:.0f}% | Inputs: {}",
-            prof.avgCPS, prof.beatSyncAccuracy * 100.0f, prof.holdRatio * 100.0f, prof.totalInputsRecorded).c_str()
-    );
-    Notification::create("Analyzed level objects & updated profile!", NotificationIcon::Info)->show();
-}
-
-void GeneratorPopup::onResetProfile(CCObject*) {
-    GameplayAnalyzer::get().resetProfile();
-}
-
-// --- Geode Hooks for Editor Button & Gameplay Telemetry ---
-namespace {
-    int getPlayerModeIndex(PlayerObject* p) {
-        if (!p) return 0;
-        if (p->m_isShip) return 1;
-        if (p->m_isBall) return 2;
-        if (p->m_isBird) return 3;
-        if (p->m_isDart) return 4;
-        if (p->m_isRobot) return 5;
-        if (p->m_isSpider) return 6;
-        if (p->m_isSwing) return 7;
-        return 0;
-    }
-
-    float g_elapsedPlayTime = 0.0f;
 }
 
 class $modify(ArchitectEditorUI, EditorUI) {
     bool init(LevelEditorLayer* editorLayer) {
         if (!EditorUI::init(editorLayer)) return false;
 
-        auto* spr = ButtonSprite::create("AI Gen", "bigFont.fnt", "GJ_button_01.png", 0.75f);
-        spr->setScale(0.45f);
-
-        auto* btn = CCMenuItemSpriteExtra::create(
-            spr, this, menu_selector(ArchitectEditorUI::onOpenGenerator)
+        auto spr = CircleButtonSprite::createWithSpriteFrameName(
+            "GJ_hammerIcon_001.png", 1.f,
+            CircleBaseColor::Cyan, CircleBaseSize::Small
+        );
+        auto btn = CCMenuItemSpriteExtra::create(
+            spr, this, menu_selector(ArchitectEditorUI::onOpenArchitect)
         );
         btn->setID("neural-layout-architect-btn"_spr);
 
-        if (auto* menu = this->getChildByID("editor-buttons-menu")) {
+        if (auto menu = this->getChildByID("editor-buttons-menu")) {
             menu->addChild(btn);
             menu->updateLayout();
+        } else if (auto pauseMenu = this->getChildByID("pause-button-menu")) {
+            pauseMenu->addChild(btn);
+            pauseMenu->updateLayout();
         } else {
-            auto* fallbackMenu = CCMenu::create();
-            fallbackMenu->setPosition({ 45.0f, CCDirector::sharedDirector()->getWinSize().height - 75.0f });
-            fallbackMenu->addChild(btn);
-            this->addChild(fallbackMenu, 100);
+            auto fallback = CCMenu::create();
+            fallback->setPosition({45.f, CCDirector::sharedDirector()->getWinSize().height - 45.f});
+            fallback->addChild(btn);
+            this->addChild(fallback, 100);
         }
 
         return true;
     }
 
-    void onOpenGenerator(CCObject*) {
-        if (auto* popup = GeneratorPopup::create()) {
+    void onOpenArchitect(CCObject*) {
+        if (auto popup = GeneratorPopup::create(this)) {
             popup->show();
         }
-    }
-};
-
-class $modify(ArchitectPlayLayer, PlayLayer) {
-    void resetLevel() {
-        PlayLayer::resetLevel();
-        g_elapsedPlayTime = 0.0f;
-        GameplayAnalyzer::get().onAttemptStart();
-    }
-
-    void update(float dt) {
-        PlayLayer::update(dt);
-        g_elapsedPlayTime += dt;
-        if (m_player1) {
-            GameplayAnalyzer::get().onTick(dt, getPlayerModeIndex(m_player1));
-        }
-    }
-
-    void destroyPlayer(PlayerObject* player, GameObject* obj) {
-        if (player && player == m_player1) {
-            GameplayAnalyzer::get().onPlayerDeath(getPlayerModeIndex(player));
-        }
-        PlayLayer::destroyPlayer(player, obj);
-    }
-};
-
-class $modify(ArchitectPlayerObject, PlayerObject) {
-    bool pushButton(PlayerButton btn) {
-        bool res = PlayerObject::pushButton(btn);
-        if (btn == PlayerButton::Jump && PlayLayer::get() && PlayLayer::get()->m_player1 == this) {
-            GameplayAnalyzer::get().onInputDown(
-                g_elapsedPlayTime,
-                getPlayerModeIndex(this),
-                this->getPositionY()
-            );
-        }
-        return res;
-    }
-
-    bool releaseButton(PlayerButton btn) {
-        bool res = PlayerObject::releaseButton(btn);
-        if (btn == PlayerButton::Jump && PlayLayer::get() && PlayLayer::get()->m_player1 == this) {
-            GameplayAnalyzer::get().onInputUp(g_elapsedPlayTime);
-        }
-        return res;
     }
 };
