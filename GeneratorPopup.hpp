@@ -1,33 +1,35 @@
 #pragma once
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include "LevelGenerator.hpp"
+#include <string>
+#include <vector>
 
-class GeneratorPopup : public geode::Popup {
+class GeneratorPopup : public FLAlertLayer {
 protected:
-    bool init() override;
-
-    GeneratorConfig m_cfg;
+    EditorUI* m_editorUI = nullptr;
+    GeneratorConfig m_config;
     geode::ScrollLayer* m_scrollLayer = nullptr;
-    cocos2d::CCLabelBMFont* m_estimateLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_profileLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
+    geode::TextInput* m_songInput = nullptr;
 
-    void rebuildScrollContent();
-    void updateEstimateLabel();
+    bool init(EditorUI* editorUI);
+    void buildOptionsList();
+    void addSectionHeader(cocos2d::CCNode* parent, float& y, const char* title);
+    void addToggleRow(cocos2d::CCNode* parent, float& y, int optionId, const char* label, bool initialValue);
+    void addStepperRow(cocos2d::CCNode* parent, float& y, int optionId, const char* label, const std::string& valueText);
+    void refreshUI();
 
-    void addSectionHeader(cocos2d::CCNode* container, float& y, const char* title);
-    void addToggleRow(cocos2d::CCNode* container, float& y, int num, const char* label, bool* target);
-    void addCycleRow(cocos2d::CCNode* container, float& y, int num, const char* label, int* target, const std::vector<std::string>& names);
-    void addIntStepperRow(cocos2d::CCNode* container, float& y, int num, const char* label, int* target, int minV, int maxV, int step);
-    void addFloatStepperRow(cocos2d::CCNode* container, float& y, int num, const char* label, float* target, float minV, float maxV, float step, const char* suffix = "");
-    void addNumberInputRow(cocos2d::CCNode* container, float& y, int num, const char* label, bool isFloat, int* intTarget, float* floatTarget);
-
-    void onGenerate(cocos2d::CCObject*);
-    void onApplySongOnly(cocos2d::CCObject*);
-    void onAnalyzeCurrentLevel(cocos2d::CCObject*);
-    void onResetProfile(cocos2d::CCObject*);
+    void onToggleOption(cocos2d::CCObject* sender);
+    void onStepDown(cocos2d::CCObject* sender);
+    void onStepUp(cocos2d::CCObject* sender);
+    void onAnalyzeClicked(cocos2d::CCObject*);
+    void onGenerateClicked(cocos2d::CCObject*);
+    void onClose(cocos2d::CCObject*);
+    void keyBackClicked() override;
 
 public:
-    static GeneratorPopup* create();
+    static GeneratorPopup* create(EditorUI* editorUI);
 };
