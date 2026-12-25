@@ -1,347 +1,350 @@
 #include "LevelGenerator.hpp"
-#include "GameplayAnalyzer.hpp"
 #include <algorithm>
 #include <cmath>
-#include <random>
-#include <sstream>
+#include <fmt/format.h>
 
 using namespace geode::prelude;
 
-namespace {
-    // GD exact horizontal speeds in units/sec (1 block = 30 units)
-    constexpr float kSpeedUnitsPerSec[5] = { 251.16f, 311.58f, 387.42f, 468.00f, 576.00f };
-    constexpr int kSpeedPortalIDs[5] = { 200, 201, 202, 203, 1334 };
-    // Cube, Ship, Ball, UFO, Wave, Robot, Spider, Swing
-    constexpr int kModePortalIDs[8] = { 12, 13, 47, 111, 660, 745, 1331, 1933 };
+std::string LevelGenerator::makeObj(int id, float x, float y, float rot, float scale, bool flipY) {
+    std::string out = fmt::format("1,{},2,{:.2f},3,{:.2f}", id, x, y);
+    if (std::abs(rot) > 0.01f) {
+        out += fmt::format(",6,{:.1f}", rot);
+    }
+    if (flipY) {
+        out += ",5,1";
+    }
+    if (std::abs(scale - 1.f) > 0.01f) {
+        out += fmt::format(",32,{:.2f}", scale);
+    }
+    out += ";";
+    return out;
+}
 
-    struct ObjEmitter {
-        std::vector<std::string> chunks;
-        std::string current;
-        int currentCount = 0;
-        int totalObjects = 0;
-        int hardCap = 6000;
-        bool enforceCap = true;
-
-        void add(int id, float x, float y, float rot = 0.0f, float scale = 1.0f, int colorChannel = 0) {
-            if (enforceCap && totalObjects >= hardCap) return;
-            current += fmt::format("1,{},2,{:.1f},3,{:.1f}", id, x, y);
-            if (std::abs(rot) > 0.01f) current += fmt::format(",6,{:.1f}", rot);
-            if (std::abs(scale - 1.0f) > 0.01f) current += fmt::format(",32,{:.2f}", scale);
-            if (colorChannel > 0) current += fmt::format(",21,{}", colorChannel);
-            current += ";";
-            currentCount++;
-            totalObjects++;
-            if (currentCount >= 1400) {
-                chunks.push_back(std::move(current));
-                current.clear();
-                currentCount = 0;
-            }
-        }
-
-        void addColorTrigger(float x, float y, int targetCol, int r, int g, int b, float fadeTime) {
-            if (enforceCap && totalObjects >= hardCap) return;
-            current += fmt::format("1,899,2,{:.1f},3,{:.1f},7,{},8,{},9,{},10,{:.2f},23,{};",
-                x, y, r, g, b, fadeTime, targetCol);
-            currentCount++;
-            totalObjects++;
-            if (currentCount >= 1400) {
-                chunks.push_back(std::move(current));
-                current.clear();
-                currentCount = 0;
-            }
-        }
-
-        void flush() {
-            if (!current.empty()) {
-                chunks.push_back(std::move(current));
-                current.clear();
-                currentCount = 0;
-            }
-        }
-    };
-
-    void getThemeColors(int theme, int section, int& bgR, int& bgG, int& bgB, int& objR, int& objG, int& objB) {
-        int idx = (theme == 0) ? (section % 5) + 1 : theme;
-        switch (idx) {
-            case 1: // Synthwave
-                bgR = 26; bgG = 12; bgB = 54; objR = 0; objG = 240; objB = 255; break;
-            case 2: // Monochrome
-                bgR = 22; bgG = 22; bgB = 26; objR = 245; objG = 245; objB = 250; break;
-            case 3: // Solar
-                bgR = 52; bgG = 20; bgB = 12; objR = 255; objG = 185; objB = 40; break;
-            case 4: // Abyssal
-                bgR = 10; bgG = 28; bgB = 42; objR = 60; objG = 255; objB = 175; break;
-            default: // Pastel
-                bgR = 45; bgG = 35; bgB = 62; objR = 255; objG = 150; objB = 210; break;
-        }
+float LevelGenerator::speedUnitsPerSecond(int speedIdx) {
+    switch (speedIdx) {
+        case 0: return 251.16f; // 0.5x
+        case 2: return 387.42f; // 2x
+        case 3: return 468.00f; // 3x
+        case 4: return 576.00f; // 4x
+        case 1:
+        default: return 311.58f; // 1x
     }
 }
 
-float LevelGenerator::computeTotalUnitsX(const GeneratorConfig& cfg) {
-    int spd = std::clamp(cfg.baseSpeed, 0, 4);
-    float unitsPerSec = kSpeedUnitsPerSec[spd];
-    float sec = cfg.targetSeconds;
-
-    if (cfg.lengthMode == 1) {
-        return std::clamp(cfg.targetBlocks, 30, 30000) * 30.0f;
-    } else if (cfg.lengthMode == 2) {
-        float bpm = std::clamp(cfg.songBPM, 60.0f, 260.0f);
-        sec = (static_cast<float>(cfg.targetBeats) / bpm) * 60.0f;
-    } else if (cfg.lengthMode == 3) {
-        constexpr float tierSecs[6] = { 8.0f, 20.0f, 45.0f, 85.0f, 140.0f, 300.0f };
-        sec = tierSecs[std::clamp(cfg.gdLengthTier, 0, 5)];
+int LevelGenerator::portalIDForGamemode(int gm) {
+    switch (gm) {
+        case 2: return 13;   // Ship
+        case 3: return 47;   // Ball
+        case 4: return 111;  // UFO
+        case 5: return 660;  // Wave
+        case 6: return 745;  // Robot
+        case 7: return 1331; // Spider
+        case 8: return 1933; // Swing
+        case 1:
+        default: return 12;  // Cube
     }
-    return std::clamp(sec, 3.0f, 600.0f) * unitsPerSec;
 }
 
-int LevelGenerator::estimateObjectCount(const GeneratorConfig& cfg) {
-    float totalBlocks = computeTotalUnitsX(cfg) / 30.0f;
-    float basePerBlock = (cfg.decoStyle == 0) ? 1.4f : (2.2f + cfg.decoStyle * 0.65f);
-    int est = static_cast<int>(totalBlocks * basePerBlock * cfg.objectDensity);
-    if (cfg.enforceStrictObjCap) {
-        est = std::min(est, cfg.maxObjectCount);
+int LevelGenerator::portalIDForSpeed(int spd) {
+    switch (spd) {
+        case 0: return 200;
+        case 2: return 202;
+        case 3: return 203;
+        case 4: return 1334;
+        case 1:
+        default: return 201;
     }
-    return std::max(est, 15);
+}
+
+int LevelGenerator::pickNextGamemode(const GeneratorConfig& cfg, int currentGm, std::mt19937& rng) {
+    if (cfg.primaryGamemode >= 1 && cfg.primaryGamemode <= 8) {
+        return cfg.primaryGamemode;
+    }
+
+    std::vector<int> pool;
+    if (cfg.allowCube) pool.push_back(1);
+    if (cfg.allowShip) pool.push_back(2);
+    if (cfg.allowBall) pool.push_back(3);
+    if (cfg.allowUFO) pool.push_back(4);
+    if (cfg.allowWave) pool.push_back(5);
+    if (cfg.allowRobot) pool.push_back(6);
+    if (cfg.allowSpider) pool.push_back(7);
+    if (cfg.allowSwing) pool.push_back(8);
+
+    if (pool.empty()) return 1;
+    if (pool.size() == 1) return pool[0];
+
+    std::uniform_int_distribution<size_t> dist(0, pool.size() - 1);
+    int chosen = pool[dist(rng)];
+    if (chosen == currentGm && pool.size() > 1) {
+        chosen = pool[(dist(rng) + 1) % pool.size()];
+    }
+    return chosen;
+}
+
+bool LevelGenerator::isJumpReachable(float dx, float dy, int gamemode, int speedIdx, bool isMini) {
+    float spdFactor = 1.f + (speedIdx - 1) * 0.18f;
+    float maxJumpY = isMini ? 52.f : 68.f;
+    float maxGapX = (isMini ? 115.f : 145.f) * std::max(0.75f, spdFactor);
+
+    // Free-flight / vertical modes have higher vertical reach
+    if (gamemode == 2 || gamemode == 4 || gamemode == 5 || gamemode == 8) {
+        return dx <= maxGapX * 1.4f && std::abs(dy) <= 150.f;
+    }
+    if (gamemode == 7) { // Spider teleports vertically
+        return dx <= maxGapX * 1.2f && std::abs(dy) <= 180.f;
+    }
+    if (gamemode == 3) { // Ball flips gravity across gap
+        return dx <= maxGapX * 1.15f && std::abs(dy) <= 135.f;
+    }
+
+    // Cube & Robot ground jump physics check
+    if (dy > maxJumpY) return false;
+    if (dx > maxGapX && dy >= 0.f) return false;
+    return true;
 }
 
 void LevelGenerator::applySongSettings(LevelEditorLayer* editor, const GeneratorConfig& cfg) {
-    if (!editor || !editor->m_levelSettings) return;
-    auto* settings = editor->m_levelSettings;
+    if (!editor || !editor->m_level) return;
+
     if (cfg.useCustomSong && cfg.customSongID > 0) {
-        settings->m_customSongID = cfg.customSongID;
-      if (editor->m_level) {
-    if (cfg.customSongID > 0) {
         editor->m_level->m_songID = cfg.customSongID;
     } else {
         int safeSong = std::clamp(cfg.officialSongID, 0, 21);
         editor->m_level->m_songID = 0;
         editor->m_level->m_audioTrack = safeSong;
     }
-} 
-
+}
 
 int LevelGenerator::generateIntoEditor(EditorUI* editorUI, const GeneratorConfig& cfg) {
-    if (!editorUI) return 0;
-    auto* editor = LevelEditorLayer::get();
-    if (!editor) return 0;
-
-    if (cfg.clearExistingFirst && editor->m_objects && editor->m_objects->count() > 0) {
-        editor->removeAllObjects();
-    }
+    if (!editorUI || !editorUI->m_editorLayer) return 0;
+    auto* editor = editorUI->m_editorLayer;
 
     applySongSettings(editor, cfg);
+    LevelAnalysisResult analysis = GameplayAnalyzer::analyzeEditor(editor);
 
-    uint32_t seed = (cfg.randomSeed != 0) ? static_cast<uint32_t>(cfg.randomSeed) : std::random_device{}();
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
+    std::random_device rd;
+    std::mt19937 rng(rd());
+    std::uniform_int_distribution<int> pct(0, 99);
 
-    const auto& profile = GameplayAnalyzer::get().getProfile();
-    float diffFactor = std::clamp(cfg.exactDifficulty / 10.0f, 0.05f, 1.0f);
-    if (cfg.useGameplayAnalysis && profile.totalInputsRecorded > 15) {
-        float skillScale = std::clamp(profile.avgCPS / 6.0f, 0.55f, 1.25f);
-        diffFactor = std::clamp(diffFactor * 0.7f + (skillScale * 0.3f), 0.05f, 1.0f);
-    }
+    int currentSpeed = std::clamp(cfg.startSpeed, 0, 4);
+    int currentGm = (cfg.primaryGamemode >= 1 && cfg.primaryGamemode <= 8)
+        ? cfg.primaryGamemode
+        : (analysis.totalObjects > 0 ? analysis.detectedGamemode : 1);
 
-    // Build weighted gamemode pool
-    int rawWeights[8] = {
-        cfg.weightCube, cfg.weightShip, cfg.weightBall, cfg.weightUFO,
-        cfg.weightWave, cfg.weightRobot, cfg.weightSpider, cfg.weightSwing
-    };
-    std::vector<int> modePool;
-    for (int m = 0; m < 8; m++) {
-        int w = std::max(0, rawWeights[m]);
-        if (cfg.useGameplayAnalysis) {
-            w = static_cast<int>(w * profile.modeComfort[m]);
+    float startX = (cfg.continueFromEnd && analysis.totalObjects > 0) ? analysis.endX : 300.f;
+    float baseFloorY = (cfg.continueFromEnd && analysis.totalObjects > 0) ? analysis.averageFloorY : 105.f;
+    float curX = std::round(startX / 30.f) * 30.f;
+    float curY = baseFloorY;
+
+    float targetDuration = static_cast<float>(std::clamp(cfg.lengthSeconds, 10, 240));
+    float totalWidth = targetDuration * speedUnitsPerSecond(currentSpeed);
+    float endX = curX + totalWidth;
+
+    float beatWidth = (60.f / std::max(60, cfg.bpm)) * speedUnitsPerSecond(currentSpeed);
+    if (beatWidth < 60.f) beatWidth = 60.f;
+
+    std::vector<std::string> objects;
+    objects.reserve(2500);
+
+    // Initial portals
+    objects.push_back(makeObj(portalIDForGamemode(currentGm), curX, curY + 45.f));
+    objects.push_back(makeObj(portalIDForSpeed(currentSpeed), curX + 30.f, curY + 45.f));
+
+    // Fair lead-in runway
+    int leadBlocks = cfg.fairLeadIn ? 8 : 3;
+    for (int i = 0; i < leadBlocks; ++i) {
+        objects.push_back(makeObj(1, curX + i * 30.f, curY));
+        if (cfg.bordersEnabled && cfg.decoTheme > 0) {
+            objects.push_back(makeObj(83, curX + i * 30.f, curY - 30.f));
         }
-        for (int k = 0; k < std::max(1, w / 15); k++) {
-            if (rawWeights[m] > 0) modePool.push_back(m);
-        }
     }
-    if (modePool.empty()) modePool.push_back(0); // Default Cube
+    curX += leadBlocks * 30.f;
 
-    ObjEmitter out;
-    out.hardCap = std::clamp(cfg.maxObjectCount, 50, 80000);
-    out.enforceCap = cfg.enforceStrictObjCap;
-
-    float totalX = computeTotalUnitsX(cfg);
-    int curSpeed = std::clamp(cfg.baseSpeed, 0, 4);
-    float bpm = std::clamp(cfg.songBPM, 60.0f, 260.0f);
-    float secPerBeat = 60.0f / bpm;
-    float unitsPerBeat = kSpeedUnitsPerSec[curSpeed] * secPerBeat;
-    float snapStep = std::max(30.0f, unitsPerBeat / static_cast<float>(std::clamp(cfg.beatSubdivision, 1, 4)));
-
-    int curMode = modePool[rng() % modePool.size()];
-    float curX = 330.0f; // Safe start runway
-    float floorY = 105.0f;
-    int sectionIndex = 0;
+    bool isMini = false;
+    bool isDual = false;
+    bool isFlipped = false;
     int coinsPlaced = 0;
-    float coinInterval = (cfg.userCoinCount > 0) ? (totalX / (cfg.userCoinCount + 1)) : 999999.0f;
+    int targetCoins = std::clamp(cfg.coinCount, 0, 3);
+    int stepIndex = 0;
 
-    // Initial speed & mode portals at start
-    out.add(kSpeedPortalIDs[curSpeed], 180.0f, floorY + 45.0f);
-    out.add(kModePortalIDs[curMode], 240.0f, floorY + 45.0f);
+    float diffScale = std::clamp(cfg.difficulty / 11.f, 0.1f, 1.0f);
 
-    if (cfg.autoColorTriggers) {
-        int bgR, bgG, bgB, objR, objG, objB;
-        getThemeColors(cfg.colorTheme, 0, bgR, bgG, bgB, objR, objG, objB);
-        out.addColorTrigger(90.0f, 360.0f, 1000, bgR, bgG, bgB, 0.2f);
-        out.addColorTrigger(90.0f, 390.0f, 1, objR, objG, objB, 0.2f);
-    }
+    while (curX < endX) {
+        stepIndex++;
+        float progress = (curX - startX) / std::max(1.f, totalWidth);
 
-    float nextSectionX = curX + std::max(600.0f, unitsPerBeat * 16.0f);
+        // Beat-sync step sizing
+        float stepBlocks = cfg.beatSync
+            ? std::max(2.f, std::round(beatWidth / 30.f))
+            : static_cast<float>(3 + (pct(rng) % 4));
+        float stepX = stepBlocks * 30.f;
 
-    while (curX < totalX) {
-        if (out.enforceCap && out.totalObjects >= out.hardCap - 12) break;
-
-        // Section transition with sightread buffer
-        if (curX >= nextSectionX) {
-            sectionIndex++;
-            float sightreadUnits = cfg.sightreadBeats * unitsPerBeat;
-            for (float px = curX; px < curX + sightreadUnits; px += 30.0f) {
-                out.add(1, px, floorY);
-            }
-            curX += sightreadUnits * 0.6f;
-
-            if (cfg.speedCurve == 1) {
-                curSpeed = std::min(4, cfg.baseSpeed + (sectionIndex / 2));
-            } else if (cfg.speedCurve == 2) {
-                curSpeed = (sectionIndex % 2 == 1) ? std::min(4, cfg.baseSpeed + 1) : cfg.baseSpeed;
-            } else if (cfg.speedCurve == 3) {
-                curSpeed = rng() % 5;
-            }
-            unitsPerBeat = kSpeedUnitsPerSec[curSpeed] * secPerBeat;
-            snapStep = std::max(30.0f, unitsPerBeat / static_cast<float>(std::clamp(cfg.beatSubdivision, 1, 4)));
-
-            curMode = modePool[rng() % modePool.size()];
-            out.add(kSpeedPortalIDs[curSpeed], curX, floorY + 45.0f);
-            out.add(kModePortalIDs[curMode], curX + 45.0f, floorY + 45.0f);
-
-            if (cfg.miniPortalFreq > 0 && (rng() % 100) < cfg.miniPortalFreq) {
-                out.add((rng() % 2 == 0) ? 101 : 99, curX + 90.0f, floorY + 45.0f);
-            }
-            if (cfg.allowDualMode && (rng() % 100) < cfg.dualFrequency) {
-                out.add((sectionIndex % 2 == 1) ? 286 : 287, curX + 120.0f, floorY + 45.0f);
-            }
-            if (cfg.allowMirrorPortals && (rng() % 100) < 25) {
-                out.add((sectionIndex % 2 == 1) ? 45 : 46, curX + 150.0f, floorY + 45.0f);
-            }
-            if (cfg.autoColorTriggers) {
-                int bgR, bgG, bgB, objR, objG, objB;
-                getThemeColors(cfg.colorTheme, sectionIndex, bgR, bgG, bgB, objR, objG, objB);
-                out.addColorTrigger(curX, floorY + 270.0f, 1000, bgR, bgG, bgB, 0.45f);
-                out.addColorTrigger(curX, floorY + 300.0f, 1, objR, objG, objB, 0.45f);
-            }
-
-            curX += sightreadUnits * 0.5f;
-            nextSectionX = curX + std::max(720.0f, unitsPerBeat * 16.0f);
-            continue;
+        // Gamemode transitions every ~12 steps
+        if (stepIndex % 12 == 0 && cfg.primaryGamemode == 0 && pct(rng) < cfg.gamemodeSwitchRate) {
+            currentGm = pickNextGamemode(cfg, currentGm, rng);
+            objects.push_back(makeObj(portalIDForGamemode(currentGm), curX, curY + 60.f));
         }
 
-        // Physics-safe jump & obstacle spacing
-        float speedRatio = kSpeedUnitsPerSec[curSpeed] / kSpeedUnitsPerSec[1];
-        float safeStepX = std::max(120.0f, snapStep * (2.2f - diffFactor * 0.9f) * std::sqrt(speedRatio));
-        safeStepX = std::round(safeStepX / 30.0f) * 30.0f;
-
-        float deltaY = 0.0f;
-        if (dist01(rng) < cfg.verticalVariance) {
-            int stepBlocks = (rng() % 3) - 1;
-            deltaY = stepBlocks * 30.0f;
+        // Speed transitions every ~16 steps
+        if (stepIndex % 16 == 0 && pct(rng) < cfg.speedChangeFreq) {
+            currentSpeed = pct(rng) % 5;
+            objects.push_back(makeObj(portalIDForSpeed(currentSpeed), curX + 15.f, curY + 60.f));
+            beatWidth = (60.f / std::max(60, cfg.bpm)) * speedUnitsPerSecond(currentSpeed);
         }
-        floorY = std::clamp(floorY + deltaY, 75.0f, 345.0f);
 
-        bool isFlightMode = (curMode == 1 || curMode == 3 || curMode == 4 || curMode == 7);
+        // Size & Dual portals
+        if (stepIndex % 14 == 0 && pct(rng) < cfg.miniFreq) {
+            isMini = !isMini;
+            objects.push_back(makeObj(isMini ? 101 : 99, curX, curY + 75.f));
+        }
+        if (stepIndex % 20 == 0 && pct(rng) < cfg.dualFreq) {
+            isDual = !isDual;
+            objects.push_back(makeObj(isDual ? 286 : 287, curX, curY + 90.f));
+        }
 
-        if (isFlightMode) {
-            float corridorHeight = std::lerp(240.0f, 150.0f, diffFactor * cfg.hitboxForgiveness);
-            float ceilY = floorY + corridorHeight;
-            for (float bx = curX; bx < curX + safeStepX; bx += 30.0f) {
-                out.add(1, bx, floorY);
-                out.add(1, bx, ceilY);
-                if (cfg.decoStyle >= 1 && dist01(rng) < 0.45f * cfg.objectDensity) {
-                    out.add(40, bx, floorY - 30.0f, 0.0f, 1.0f, 1);
-                    out.add(40, bx, ceilY + 30.0f, 0.0f, 1.0f, 1);
+        // Vertical step calculation with physics verification
+        float maxDeltaY = 30.f * (1 + (cfg.verticality / 35));
+        float rawDy = ((pct(rng) % 3) - 1) * 30.f;
+        if (std::abs(rawDy) > maxDeltaY) rawDy = 0.f;
+
+        float nextY = std::clamp(curY + rawDy, 75.f, 435.f);
+        float gapX = (pct(rng) < static_cast<int>(35 + diffScale * 40)) ? 60.f : 0.f;
+
+        if (cfg.verifyPhysics && !isJumpReachable(gapX + 30.f, nextY - curY, currentGm, currentSpeed, isMini)) {
+            nextY = curY;
+            gapX = 30.f;
+        }
+
+        // Build section based on gamemode
+        if (currentGm == 2 || currentGm == 4 || currentGm == 5 || currentGm == 8) {
+            // Corridor / aerial modes (Ship, UFO, Wave, Swing)
+            float floorY = std::clamp(nextY - 30.f, 45.f, 255.f);
+            float ceilingGap = isMini ? 150.f : 180.f;
+            if (currentGm == 5) ceilingGap += 30.f; // Extra wave breathing room
+            float ceilY = floorY + ceilingGap;
+
+            int cols = static_cast<int>(stepX / 30.f);
+            for (int c = 0; c < cols; ++c) {
+                float bx = curX + c * 30.f;
+                objects.push_back(makeObj(1, bx, floorY));
+                objects.push_back(makeObj(1, bx, ceilY));
+
+                if (cfg.bordersEnabled && cfg.decoTheme > 0) {
+                    objects.push_back(makeObj(83, bx, floorY - 30.f));
+                    objects.push_back(makeObj(83, bx, ceilY + 30.f, 0.f, 1.f, true));
+                }
+
+                // Interior structures / saws
+                if (c == cols / 2 && pct(rng) < static_cast<int>(cfg.sawDensity * diffScale)) {
+                    float midY = floorY + ceilingGap * 0.5f;
+                    objects.push_back(makeObj(88, bx, midY, 0.f, 0.85f));
+                } else if (c == cols / 2 && pct(rng) < static_cast<int>(cfg.spikeDensity * diffScale * 0.7f)) {
+                    bool onCeil = (pct(rng) % 2 == 0);
+                    objects.push_back(makeObj(8, bx, onCeil ? (ceilY - 30.f) : (floorY + 30.f), onCeil ? 180.f : 0.f));
                 }
             }
-            if (dist01(rng) < 0.35f + diffFactor * 0.4f) {
-                out.add(8, curX + safeStepX * 0.5f, (rng() % 2 == 0) ? (floorY + 30.0f) : (ceilY - 30.0f),
-                    (rng() % 2 == 0) ? 0.0f : 180.0f);
-            }
+            curY = floorY + 30.f;
         } else {
-            int pattern = rng() % 4;
-            if (pattern == 0) {
-                int platBlocks = std::max(4, static_cast<int>(safeStepX / 30.0f));
-                for (int b = 0; b < platBlocks; b++) {
-                    float bx = curX + b * 30.0f;
-                    out.add(1, bx, floorY);
-                    if (cfg.decoStyle >= 2) {
-                        out.add(211, bx, floorY - 30.0f, 0.0f, 1.0f, 1);
+            // Platforming modes (Cube, Ball, Robot, Spider)
+            float platStart = curX + gapX;
+            float platWidth = std::max(60.f, stepX - gapX);
+            int cols = static_cast<int>(platWidth / 30.f);
+
+            // Place jump pad or orb across gap if needed
+            if (gapX >= 60.f) {
+                if (pct(rng) < cfg.orbDensity) {
+                    int orbID = 36; // Yellow orb
+                    if (cfg.useGravityOrbs && pct(rng) < 35) orbID = 84; // Blue orb
+                    else if (cfg.useBasicOrbs && pct(rng) < 40) orbID = 141; // Pink orb
+                    else if (cfg.useSpecialOrbs && pct(rng) < 25) orbID = 1333; // Red orb
+                    objects.push_back(makeObj(orbID, curX + gapX * 0.5f, std::max(curY, nextY) + 30.f));
+                } else if (pct(rng) < cfg.padDensity) {
+                    objects.push_back(makeObj(35, curX - 15.f, curY + 15.f)); // Yellow pad
+                }
+            }
+
+            for (int c = 0; c < cols; ++c) {
+                float bx = platStart + c * 30.f;
+                int blockID = (cfg.decoTheme == 2) ? 211 : ((cfg.decoTheme == 3) ? 467 : 1);
+                objects.push_back(makeObj(blockID, bx, nextY));
+
+                // Slope / ramp on leading edge
+                if (c == 0 && nextY > curY && pct(rng) < cfg.slopeFreq) {
+                    objects.push_back(makeObj(318, bx - 30.f, nextY));
+                }
+
+                // Decoration detail inside/under blocks
+                if (cfg.decoTheme > 0 && pct(rng) < cfg.blockDecoDensity) {
+                    int decoID = (cfg.decoTheme == 1) ? 915 : ((cfg.decoTheme == 4) ? 503 : 214);
+                    objects.push_back(makeObj(decoID, bx, nextY));
+                }
+
+                // Ceiling track for Ball & Spider modes
+                if (currentGm == 3 || currentGm == 7) {
+                    float roofY = nextY + 150.f;
+                    objects.push_back(makeObj(blockID, bx, roofY));
+                    if (c == cols / 2 && pct(rng) < cfg.gravityFlipFreq) {
+                        objects.push_back(makeObj(11, bx, nextY + 75.f)); // Gravity portal
+                        isFlipped = !isFlipped;
                     }
                 }
-                int maxSpikes = std::clamp(cfg.maxConsecutiveSpikes, 1, (diffFactor > 0.7f) ? 3 : 2);
-                int spikeCount = 1 + (rng() % maxSpikes);
-                float spikeStartX = curX + (platBlocks / 2) * 30.0f;
-                for (int s = 0; s < spikeCount; s++) {
-                    out.add(8, spikeStartX + s * 30.0f, floorY + 30.0f);
-                }
-            } else if (pattern == 1 && (rng() % 100) < cfg.orbFrequency) {
-                out.add(1, curX, floorY);
-                out.add(1, curX + 30.0f, floorY);
-                int orbID = 36;
-                if (cfg.allowAllOrbs) {
-                    constexpr int kOrbs[6] = { 36, 84, 141, 1022, 1330, 1704 };
-                    orbID = kOrbs[rng() % 6];
-                }
-                out.add(orbID, curX + safeStepX * 0.55f, floorY + 60.0f);
-                out.add(1, curX + safeStepX, floorY + 30.0f);
-                out.add(1, curX + safeStepX + 30.0f, floorY + 30.0f);
-                floorY += 30.0f;
-            } else if (pattern == 2 && (rng() % 100) < cfg.padFrequency) {
-                out.add(1, curX, floorY);
-                out.add(35, curX, floorY + 22.0f);
-                float highY = std::min(360.0f, floorY + 90.0f);
-                out.add(1, curX + safeStepX, highY);
-                out.add(1, curX + safeStepX + 30.0f, highY);
-                floorY = highY;
-            } else {
-                out.add(1, curX, floorY);
-                out.add(1, curX + 30.0f, floorY);
-                if ((rng() % 100) < cfg.gravityPortalFreq && curMode != 2 && curMode != 6) {
-                    out.add(11, curX + safeStepX * 0.5f, floorY + 60.0f);
-                    out.add(1, curX + safeStepX, floorY + 180.0f);
+
+                // Ground spikes on safe middle tiles
+                if (c > 0 && c < cols - 1 && pct(rng) < static_cast<int>(cfg.spikeDensity * diffScale * 0.55f)) {
+                    objects.push_back(makeObj(8, bx, nextY + 30.f));
                 }
             }
-        }
 
-        if (coinsPlaced < cfg.userCoinCount && curX >= (coinsPlaced + 1) * coinInterval) {
-            out.add(1329, curX + 30.0f, floorY + 105.0f);
-            coinsPlaced++;
-        }
-
-        if (cfg.decoStyle >= 1 && dist01(rng) < 0.4f * cfg.objectDensity) {
-            float decoY = floorY + ((cfg.decoStyle == 4) ? 195.0f : 165.0f);
-            out.add((cfg.decoStyle == 3) ? 1705 : 211, curX, decoY, 0.0f, 1.0f, 1);
-            if (cfg.decoStyle >= 2) {
-                out.add(1706, curX + 15.0f, decoY + 30.0f, 45.0f, 0.75f, 1);
+            // Air / background decoration
+            if (cfg.decoTheme > 0 && pct(rng) < cfg.airDecoDensity) {
+                int airID = (cfg.decoTheme == 1) ? 1054 : ((cfg.decoTheme == 5) ? 1888 : 505);
+                objects.push_back(makeObj(airID, platStart + platWidth * 0.5f, nextY + 105.f, 0.f, 1.2f));
             }
+
+            // User Coins placement at 25%, 55%, 85% progress
+            if (coinsPlaced < targetCoins) {
+                float coinThreshold = (coinsPlaced + 1) * (0.85f / std::max(1, targetCoins));
+                if (progress >= coinThreshold) {
+                    objects.push_back(makeObj(1329, platStart + platWidth * 0.5f, nextY + 75.f));
+                    coinsPlaced++;
+                }
+            }
+
+            curY = nextY;
         }
 
-        curX += safeStepX;
+        // Optional color pulse / camera triggers
+        if (cfg.pulseTriggers && stepIndex % 16 == 0) {
+            objects.push_back(makeObj(1006, curX, 30.f)); // Pulse trigger
+        }
+        if (cfg.cameraTriggers && stepIndex % 24 == 0) {
+            objects.push_back(makeObj(1913, curX, 60.f)); // Zoom trigger
+        }
+
+        curX += stepX;
     }
 
-    // Safe flat ending runway + End Trigger (ID 3600 in 2.2)
-    for (int i = 0; i < 6; i++) {
-        out.add(1, curX + i * 30.0f, floorY);
-    }
-    out.add(3600, curX + 150.0f, floorY + 45.0f);
-    out.flush();
+    // Spawn objects in safe 250-object chunks
+    int totalCreated = 0;
+    std::string chunk;
+    int inChunk = 0;
 
-    for (const auto& chunk : out.chunks) {
-        if (!chunk.empty()) {
+    for (const auto& objStr : objects) {
+        chunk += objStr;
+        inChunk++;
+        totalCreated++;
+
+        if (inChunk >= 250) {
+            editor->createObjectsFromString(chunk, false, false);
+            chunk.clear();
+            inChunk = 0;
+        }
+    }
+    if (!chunk.empty()) {
         editor->createObjectsFromString(chunk, false, false);
-        }
     }
 
-    editor->updateEditorMode();
     editorUI->updateButtons();
-    return out.totalObjects;
+    return totalCreated;
 }
